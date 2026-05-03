@@ -73,6 +73,7 @@ class RaftNode:
         self.state: NodeState = NodeState.FOLLOWER
         self.current_leader: Optional[str] = None
         self.votes_received: set = set()
+        self.election_failure_count: int = 0  # Track berapa kali election gagal berturut-turut
 
         # ── Timing ───────────────────────────────────────────────────────────
         self._election_timeout = self._random_election_timeout()
@@ -105,10 +106,23 @@ class RaftNode:
 
     async def start(self):
         self._running = True
+        # Initialize next_index and match_index for all peers
+        for peer_id in self.peers:
+            if peer_id != self.node_id:
+                self.next_index[peer_id] = len(self.log) + 1
+                self.match_index[peer_id] = 0
+        
+        # Start with initial delay to let network stabilize
+        self._tasks.append(asyncio.create_task(self._initial_startup_delay()))
         self._tasks.append(asyncio.create_task(self._election_timer_loop()))
         self._tasks.append(asyncio.create_task(self._leader_heartbeat_loop()))
         self._tasks.append(asyncio.create_task(self._apply_committed_entries_loop()))
         logger.info("RaftNode started", node_id=self.node_id, state=self.state)
+
+    async def _initial_startup_delay(self):
+        """Wait before starting elections to let network stabilize."""
+        await asyncio.sleep(1.0)
+        logger.info("Initial startup delay complete", node_id=self.node_id)
 
     async def stop(self):
         self._running = False
@@ -171,6 +185,10 @@ class RaftNode:
     # ── Election Timer Loop ───────────────────────────────────────────────────
 
     async def _election_timer_loop(self):
+        """Check election timeout and start election if needed."""
+        # Initial delay sebelum pertama kali check election timeout
+        await asyncio.sleep(random.uniform(0.5, 1.5))
+        
         while self._running:
             await asyncio.sleep(0.01)  # Check setiap 10ms
 
@@ -182,9 +200,18 @@ class RaftNode:
                 logger.info(
                     "Election timeout, starting election",
                     node_id=self.node_id,
-                    elapsed=round(elapsed, 3)
+                    elapsed=round(elapsed, 3),
+                    term=self.current_term,
+                    failures=self.election_failure_count
                 )
                 await self._start_election()
+                
+                # Jika masih CANDIDATE setelah election attempt, berarti gagal
+                # Tambah backoff untuk cegah thundering herd
+                if self.state == NodeState.CANDIDATE:
+                    self.election_failure_count += 1
+                    backoff_ms = min(100 * self.election_failure_count, 500)  # Max 0.5s backoff
+                    await asyncio.sleep(backoff_ms / 1000.0)
 
     # ── Leader Heartbeat Loop ─────────────────────────────────────────────────
 
@@ -240,6 +267,10 @@ class RaftNode:
         self.votes_received = {self.node_id}
         self._election_timeout = self._random_election_timeout()
         self._last_heartbeat_time = time.time()
+        
+        # Add jitter sebelum broadcast vote request
+        # Supaya tidak semua node kirim vote request bersamaan
+        await asyncio.sleep(random.uniform(0.05, 0.15))
 
         self.metrics.record_raft_election()
         self.metrics.set_raft_term(self.current_term)
@@ -248,7 +279,8 @@ class RaftNode:
         logger.info(
             "Starting election",
             node_id=self.node_id,
-            term=self.current_term
+            term=self.current_term,
+            peers_count=len([p for p in self.peers if p != self.node_id])
         )
 
         last_log_index = len(self.log)
@@ -265,7 +297,60 @@ class RaftNode:
                 "last_log_term": last_log_term
             }
         )
-        await self.bus.broadcast(msg, exclude=[self.node_id])
+        
+        # Broadcast dan PROCESS responses dengan benar!
+        results = await self.bus.broadcast(msg, exclude=[self.node_id])
+        
+        # 🔥 CRITICAL FIX: Process setiap vote response!
+        for peer_id, response in results.items():
+            if response is not None:
+                term = response.get("term", 0)
+                granted = response.get("vote_granted", False)
+                voter_id = response.get("voter_id", peer_id)
+                
+                # Update term jika voter lebih tinggi
+                if term > self.current_term:
+                    logger.info(
+                        "Vote response with higher term, stepping down",
+                        current_term=self.current_term,
+                        response_term=term,
+                        voter=voter_id
+                    )
+                    self._step_down(term)
+                    return  # Stop election jika ada term lebih tinggi
+                
+                # Jika grant dan masih CANDIDATE, tambah vote
+                if granted and self.state == NodeState.CANDIDATE:
+                    self.votes_received.add(voter_id)
+                    majority = len(self.peers) // 2 + 1
+                    
+                    logger.debug(
+                        "Vote granted",
+                        voter=voter_id,
+                        votes_count=len(self.votes_received),
+                        majority=majority,
+                        term=self.current_term
+                    )
+                    
+                    # Check jika sudah cukup votes
+                    if len(self.votes_received) >= majority:
+                        logger.info(
+                            "Election won! Became leader",
+                            node_id=self.node_id,
+                            term=self.current_term,
+                            votes=len(self.votes_received),
+                            majority=majority
+                        )
+                        await self._become_leader()
+                        return
+        
+        logger.info(
+            "Election broadcast complete",
+            node_id=self.node_id,
+            term=self.current_term,
+            votes_received=len(self.votes_received),
+            responses_processed=sum(1 for r in results.values() if r is not None)
+        )
 
     # ── Message Handlers ──────────────────────────────────────────────────────
 
@@ -327,7 +412,8 @@ class RaftNode:
 
         if granted:
             self.votes_received.add(voter_id)
-            majority = (len(self.peers) + 1) // 2 + 1
+            # Majority calculation: len(self.peers) includes self, so majority = peers//2 + 1
+            majority = len(self.peers) // 2 + 1
             logger.debug(
                 "Vote received",
                 voter=voter_id,
@@ -426,6 +512,7 @@ class RaftNode:
         """Transisi ke state Leader."""
         self.state = NodeState.LEADER
         self.current_leader = self.node_id
+        self.election_failure_count = 0  # Reset failure counter saat sukses jadi leader
 
         # Initialize leader state
         log_length = len(self.log)
@@ -511,13 +598,16 @@ class RaftNode:
                         if self.match_index.get(peer_id, 0) >= n:
                             count += 1
 
-                majority = (len(self.peers) + 1) // 2 + 1
+                # Majority: len(self.peers) sudah include self, jadi // 2 + 1
+                # Contoh: 3 nodes → 3//2+1 = 2 votes diperlukan
+                majority = len(self.peers) // 2 + 1
                 if count >= majority:
                     self.commit_index = n
                     logger.debug(
                         "Commit index updated",
                         commit_index=n,
-                        replicated_count=count
+                        replicated_count=count,
+                        majority=majority
                     )
                     break
 
@@ -529,6 +619,7 @@ class RaftNode:
         self.voted_for = None
         self.state = NodeState.FOLLOWER
         self._last_heartbeat_time = time.time()
+        self.election_failure_count = 0  # Reset failure counter saat kembali follower
         self.metrics.set_raft_term(new_term)
         self.metrics.set_raft_leader(False)
         logger.info(

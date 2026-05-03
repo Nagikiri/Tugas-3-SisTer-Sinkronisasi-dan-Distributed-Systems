@@ -40,11 +40,13 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8001
       - NODE_TYPE=lock_manager
-      - CLUSTER_NODES=node1:8001,node2:8002,node3:8003
+      # FIX: format id:host:port agar antar container bisa saling connect
+      - CLUSTER_NODES=node1:172.20.0.101:8001,node2:172.20.0.102:8002,node3:172.20.0.103:8003
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - METRICS_PORT=9091
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8001:8001"
@@ -67,11 +69,12 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8002
       - NODE_TYPE=lock_manager
-      - CLUSTER_NODES=node1:8001,node2:8002,node3:8003
+      - CLUSTER_NODES=node1:172.20.0.101:8001,node2:172.20.0.102:8002,node3:172.20.0.103:8003
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - METRICS_PORT=9092
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8002:8002"
@@ -94,11 +97,12 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8003
       - NODE_TYPE=lock_manager
-      - CLUSTER_NODES=node1:8001,node2:8002,node3:8003
+      - CLUSTER_NODES=node1:172.20.0.101:8001,node2:172.20.0.102:8002,node3:172.20.0.103:8003
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - METRICS_PORT=9093
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8003:8003"
@@ -122,12 +126,13 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8011
       - NODE_TYPE=queue
-      - CLUSTER_NODES=qnode1:8011,qnode2:8012,qnode3:8013
+      - CLUSTER_NODES=qnode1:172.20.0.111:8011,qnode2:172.20.0.112:8012,qnode3:172.20.0.113:8013
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - QUEUE_NAME=main_queue
       - METRICS_PORT=9094
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8011:8011"
@@ -150,12 +155,13 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8012
       - NODE_TYPE=queue
-      - CLUSTER_NODES=qnode1:8011,qnode2:8012,qnode3:8013
+      - CLUSTER_NODES=qnode1:172.20.0.111:8011,qnode2:172.20.0.112:8012,qnode3:172.20.0.113:8013
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - QUEUE_NAME=main_queue
       - METRICS_PORT=9095
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8012:8012"
@@ -178,12 +184,13 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8013
       - NODE_TYPE=queue
-      - CLUSTER_NODES=qnode1:8011,qnode2:8012,qnode3:8013
+      - CLUSTER_NODES=qnode1:172.20.0.111:8011,qnode2:172.20.0.112:8012,qnode3:172.20.0.113:8013
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - QUEUE_NAME=main_queue
       - METRICS_PORT=9096
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8013:8013"
@@ -207,7 +214,7 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8021
       - NODE_TYPE=cache
-      - CLUSTER_NODES=cnode1:8021,cnode2:8022,cnode3:8023
+      - CLUSTER_NODES=cnode1:172.20.0.121:8021,cnode2:172.20.0.122:8022,cnode3:172.20.0.123:8023
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -215,6 +222,7 @@ services:
       - CACHE_PROTOCOL=MESI
       - CACHE_REPLACEMENT=LRU
       - METRICS_PORT=9097
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8021:8021"
@@ -237,7 +245,7 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8022
       - NODE_TYPE=cache
-      - CLUSTER_NODES=cnode1:8021,cnode2:8022,cnode3:8023
+      - CLUSTER_NODES=cnode1:172.20.0.121:8021,cnode2:172.20.0.122:8022,cnode3:172.20.0.123:8023
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -245,6 +253,7 @@ services:
       - CACHE_PROTOCOL=MESI
       - CACHE_REPLACEMENT=LRU
       - METRICS_PORT=9098
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8022:8022"
@@ -267,7 +276,7 @@ services:
       - NODE_HOST=0.0.0.0
       - NODE_PORT=8023
       - NODE_TYPE=cache
-      - CLUSTER_NODES=cnode1:8021,cnode2:8022,cnode3:8023
+      - CLUSTER_NODES=cnode1:172.20.0.121:8021,cnode2:172.20.0.122:8022,cnode3:172.20.0.123:8023
       - CLUSTER_SIZE=3
       - REDIS_HOST=redis
       - REDIS_PORT=6379
@@ -275,6 +284,7 @@ services:
       - CACHE_PROTOCOL=MESI
       - CACHE_REPLACEMENT=LRU
       - METRICS_PORT=9099
+      - METRICS_ENABLED=false
       - LOG_LEVEL=INFO
     ports:
       - "8023:8023"

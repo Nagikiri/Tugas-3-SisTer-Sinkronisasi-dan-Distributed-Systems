@@ -3,8 +3,9 @@ import time
 import random
 import json
 import statistics
+import urllib.request
+import urllib.error
 from typing import List, Dict
-import httpx
 
 try:
     from locust import HttpUser, task, between, events
@@ -13,7 +14,7 @@ except ImportError:
     LOCUST_AVAILABLE = False
 
 
-#  Locust Load Test Users 
+# ── Locust Load Test Users ────────────────────────────────────────────────────
 
 if LOCUST_AVAILABLE:
     class LockManagerUser(HttpUser):
@@ -60,7 +61,7 @@ if LOCUST_AVAILABLE:
             self.client.get("/api/metrics")
 
 
-#  Standalone Async Benchmark 
+# ── Standalone Async Benchmark ────────────────────────────────────────────────
 
 class BenchmarkResult:
     def __init__(self, name: str):
@@ -124,14 +125,8 @@ class DistributedSystemBenchmark:
 
     def __init__(self, base_urls: Dict[str, List[str]]):
         self.urls = base_urls
-        # base_urls = {
-        #   "lock": ["http://localhost:8001", "http://localhost:8002", ...],
-        #   "queue": ["http://localhost:8011", ...],
-        #   "cache": ["http://localhost:8021", ...]
-        # }
 
     async def run_all(self, duration: int = 30, concurrency: int = 10) -> Dict:
-        """Run semua benchmark scenarios."""
         print(f"\n{'='*60}")
         print(f"Distributed System Benchmark")
         print(f"Duration: {duration}s | Concurrency: {concurrency}")
@@ -139,19 +134,15 @@ class DistributedSystemBenchmark:
 
         results = {}
 
-        # Benchmark 1: Health check throughput
         results["health_check"] = await self.benchmark_health_checks(duration, concurrency)
         self._print_result(results["health_check"])
 
-        # Benchmark 2: State fetch latency
         results["state_fetch"] = await self.benchmark_state_fetch(duration, concurrency)
         self._print_result(results["state_fetch"])
 
-        # Benchmark 3: Metrics fetch
         results["metrics_fetch"] = await self.benchmark_metrics_fetch(duration // 2, concurrency)
         self._print_result(results["metrics_fetch"])
 
-        # Benchmark 4: Message passing simulation
         results["message_passing"] = await self.benchmark_message_passing(duration, concurrency)
         self._print_result(results["message_passing"])
 
@@ -163,26 +154,25 @@ class DistributedSystemBenchmark:
         duration: int,
         concurrency: int
     ) -> BenchmarkResult:
-        """Benchmark health check endpoint throughput."""
         result = BenchmarkResult("Health Check Throughput")
         urls = self.urls.get("lock", ["http://localhost:8001"])
         result.start_time = time.time()
         deadline = result.start_time + duration
 
         async def worker():
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                while time.time() < deadline:
-                    url = random.choice(urls) + "/api/health"
-                    t0 = time.time()
-                    try:
-                        resp = await client.get(url)
-                        latency = time.time() - t0
-                        if resp.status_code == 200:
-                            result.record(latency)
-                        else:
-                            result.record_error()
-                    except Exception:
+            while time.time() < deadline:
+                url = random.choice(urls) + "/api/health"
+                t0 = time.time()
+                try:
+                    resp = urllib.request.urlopen(url, timeout=2)
+                    latency = time.time() - t0
+                    if resp.status == 200:
+                        result.record(latency)
+                    else:
                         result.record_error()
+                except Exception:
+                    result.record_error()
+                await asyncio.sleep(0.001)
 
         workers = [asyncio.create_task(worker()) for _ in range(concurrency)]
         await asyncio.gather(*workers, return_exceptions=True)
@@ -194,7 +184,6 @@ class DistributedSystemBenchmark:
         duration: int,
         concurrency: int
     ) -> BenchmarkResult:
-        """Benchmark state fetch latency."""
         result = BenchmarkResult("State Fetch Latency")
         all_urls = (
             self.urls.get("lock", []) +
@@ -208,19 +197,18 @@ class DistributedSystemBenchmark:
         deadline = result.start_time + duration
 
         async def worker():
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                while time.time() < deadline:
-                    url = random.choice(all_urls) + "/api/state"
-                    t0 = time.time()
-                    try:
-                        resp = await client.get(url)
-                        if resp.status_code == 200:
-                            result.record(time.time() - t0)
-                        else:
-                            result.record_error()
-                    except Exception:
+            while time.time() < deadline:
+                url = random.choice(all_urls) + "/api/state"
+                t0 = time.time()
+                try:
+                    resp = urllib.request.urlopen(url, timeout=2)
+                    if resp.status == 200:
+                        result.record(time.time() - t0)
+                    else:
                         result.record_error()
-                    await asyncio.sleep(0.01)  # Rate limit
+                except Exception:
+                    result.record_error()
+                await asyncio.sleep(0.01)
 
         workers = [asyncio.create_task(worker()) for _ in range(min(concurrency, 5))]
         await asyncio.gather(*workers, return_exceptions=True)
@@ -232,26 +220,24 @@ class DistributedSystemBenchmark:
         duration: int,
         concurrency: int
     ) -> BenchmarkResult:
-        """Benchmark metrics endpoint."""
         result = BenchmarkResult("Metrics Fetch")
         urls = self.urls.get("lock", ["http://localhost:8001"])
         result.start_time = time.time()
         deadline = result.start_time + duration
 
         async def worker():
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                while time.time() < deadline:
-                    url = random.choice(urls) + "/api/metrics"
-                    t0 = time.time()
-                    try:
-                        resp = await client.get(url)
-                        if resp.status_code == 200:
-                            result.record(time.time() - t0)
-                        else:
-                            result.record_error()
-                    except Exception:
+            while time.time() < deadline:
+                url = random.choice(urls) + "/api/metrics"
+                t0 = time.time()
+                try:
+                    resp = urllib.request.urlopen(url, timeout=2)
+                    if resp.status == 200:
+                        result.record(time.time() - t0)
+                    else:
                         result.record_error()
-                    await asyncio.sleep(0.05)
+                except Exception:
+                    result.record_error()
+                await asyncio.sleep(0.05)
 
         workers = [asyncio.create_task(worker()) for _ in range(concurrency // 2)]
         await asyncio.gather(*workers, return_exceptions=True)
@@ -263,35 +249,39 @@ class DistributedSystemBenchmark:
         duration: int,
         concurrency: int
     ) -> BenchmarkResult:
-        """Simulate message passing between nodes."""
         result = BenchmarkResult("Message Passing")
         urls = self.urls.get("lock", ["http://localhost:8001"])
         result.start_time = time.time()
         deadline = result.start_time + duration
 
         async def worker():
-            async with httpx.AsyncClient(timeout=2.0) as client:
-                import uuid as _uuid
-                while time.time() < deadline:
-                    url = random.choice(urls) + "/api/message"
-                    payload = {
-                        "type": "heartbeat",
-                        "sender_id": "benchmark_client",
-                        "msg_id": str(_uuid.uuid4()),
-                        "timestamp": time.time(),
-                        "term": 0,
-                        "payload": {"timestamp": time.time()}
-                    }
-                    t0 = time.time()
-                    try:
-                        resp = await client.post(url, json=payload)
-                        if resp.status_code == 200:
-                            result.record(time.time() - t0)
-                        else:
-                            result.record_error()
-                    except Exception:
+            import uuid as _uuid
+            while time.time() < deadline:
+                url = random.choice(urls) + "/api/message"
+                payload = json.dumps({
+                    "type": "heartbeat",
+                    "sender_id": "benchmark_client",
+                    "msg_id": str(_uuid.uuid4()),
+                    "timestamp": time.time(),
+                    "term": 0,
+                    "payload": {"timestamp": time.time()}
+                }).encode("utf-8")
+                t0 = time.time()
+                try:
+                    req = urllib.request.Request(
+                        url,
+                        data=payload,
+                        headers={"Content-Type": "application/json"},
+                        method="POST"
+                    )
+                    resp = urllib.request.urlopen(req, timeout=2)
+                    if resp.status == 200:
+                        result.record(time.time() - t0)
+                    else:
                         result.record_error()
-                    await asyncio.sleep(0.001)
+                except Exception:
+                    result.record_error()
+                await asyncio.sleep(0.001)
 
         workers = [asyncio.create_task(worker()) for _ in range(concurrency)]
         await asyncio.gather(*workers, return_exceptions=True)
@@ -319,7 +309,6 @@ class DistributedSystemBenchmark:
 
 
 async def run_standalone_benchmark():
-    """Run standalone benchmark tanpa locust."""
     benchmark = DistributedSystemBenchmark(
         base_urls={
             "lock": ["http://localhost:8001", "http://localhost:8002", "http://localhost:8003"],

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 from aiohttp import web
 import structlog
 
-from src.communication.message_passing import MessageBus, NetworkNode, Message
+from src.communication.message_passing import MessageBus, NetworkNode, Message, MessageType
 from src.communication.failure_detector import FailureDetector
 from src.utils.config import config, AppConfig
 from src.utils.metrics import MetricsCollector
@@ -47,8 +47,8 @@ class BaseNode:
         self._app.router.add_get("/api/state", self._http_state_handler)
         self._app.router.add_get("/api/metrics", self._http_metrics_handler)
 
-        # Register heartbeat handler
         from src.communication.message_passing import MessageType
+
         self.bus.register_handler(
             MessageType.HEARTBEAT,
             self._handle_heartbeat
@@ -59,7 +59,6 @@ class BaseNode:
         )
 
     async def _http_message_handler(self, request: web.Request) -> web.Response:
-        """Handle incoming HTTP messages."""
         try:
             data = await request.json()
             result = await self.bus.handle_incoming(data)
@@ -69,7 +68,6 @@ class BaseNode:
             return web.json_response({"error": str(e)}, status=500)
 
     async def _http_health_handler(self, request: web.Request) -> web.Response:
-        """Health check endpoint."""
         return web.json_response({
             "status": "healthy",
             "node_id": self.node_id,
@@ -77,12 +75,10 @@ class BaseNode:
         })
 
     async def _http_state_handler(self, request: web.Request) -> web.Response:
-        """Return node state."""
         state = await self.get_state()
         return web.json_response(state)
 
     async def _http_metrics_handler(self, request: web.Request) -> web.Response:
-        """Return metrics summary."""
         return web.json_response(self.metrics.get_summary())
 
     async def _handle_heartbeat(self, msg: Message) -> dict:
@@ -108,34 +104,100 @@ class BaseNode:
                 self.bus.add_peer(peer)
                 logger.info("Peer registered", peer_id=node_info["id"])
 
+    async def _initial_peer_handshake(self):
+        """Do initial health check to discover alive peers."""
+        logger.info("Starting initial peer handshake", node_id=self.node_id)
+        
+        # Wait a bit more to ensure all peers have started HTTP servers
+        await asyncio.sleep(2.0)
+        
+        # Send health check to all peers (retry up to 3 times)
+        for attempt in range(3):
+            health_msg = Message(
+                type=MessageType.HEALTH_CHECK,
+                sender_id=self.node_id,
+                payload={"timestamp": time.time()}
+            )
+            
+            results = await self.bus.broadcast(health_msg, exclude=[self.node_id])
+            
+            alive_count = sum(1 for r in results.values() if r is not None)
+            logger.info(
+                "Peer handshake attempt",
+                node_id=self.node_id,
+                attempt=attempt+1,
+                alive_peers=alive_count,
+                total_peers=len(results)
+            )
+            
+            if alive_count > 0:
+                break  # We have contact, don't retry
+            
+            if attempt < 2:
+                await asyncio.sleep(0.5)  # Wait before retry
+        
+        logger.info(
+            "Peer handshake complete",
+            node_id=self.node_id,
+            alive_peers=alive_count,
+            total_peers=len(results)
+        )
+
     async def start(self):
         """Start the node."""
         self._running = True
-        self._init_peers()
 
-        await self.bus.start()
-        await self.failure_detector.start()
-
-        if self.cfg.metrics.enabled:
-            self.metrics.start_server(self.cfg.metrics.port)
-
-        # Start HTTP server
+        # 1. Start HTTP server FIRST so it can accept incoming messages from peers
         self._runner = web.AppRunner(self._app)
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
         await site.start()
 
         logger.info(
-            "Node started",
+            "HTTP server started",
+            node_id=self.node_id,
+            host=self.host,
+            port=self.port
+        )
+
+        # Wait for server to be ready
+        await asyncio.sleep(0.5)
+
+        # 2. Init message bus AFTER server is ready
+        await self.bus.start()
+
+        # 3. Init peers AFTER bus is started (so session exists)
+        self._init_peers()
+
+        # 4. Do initial handshake to discover alive peers
+        await self._initial_peer_handshake()
+
+        # Wait before starting failure detector
+        await asyncio.sleep(0.5)
+
+        # 5. Now start failure detector with known peers
+        await self.failure_detector.start()
+
+        await asyncio.sleep(1)
+
+        if self.cfg.metrics.enabled:
+            self.metrics.start_server(self.cfg.metrics.port)
+
+        logger.info(
+            "Node fully started",
             node_id=self.node_id,
             host=self.host,
             port=self.port
         )
 
         await self.on_start()
+        
+        logger.info(
+            "Node after on_start",
+            node_id=self.node_id
+        )
 
     async def stop(self):
-        """Stop the node gracefully."""
         self._running = False
         await self.on_stop()
         await self.failure_detector.stop()
@@ -145,26 +207,24 @@ class BaseNode:
         logger.info("Node stopped", node_id=self.node_id)
 
     async def on_start(self):
-        """Override untuk initialization setelah start."""
         pass
 
     async def on_stop(self):
-        """Override untuk cleanup sebelum stop."""
         pass
 
     async def get_state(self) -> dict:
-        """Override untuk return node-specific state."""
+        """Return node state."""
         return {
             "node_id": self.node_id,
             "type": self.cfg.node.node_type,
             "host": self.host,
             "port": self.port,
-            "peers": [p.node_id for p in self.bus.get_alive_peers()],
+            "peers": list(self.bus._peers.keys()),
+            "alive_peers": [p.node_id for p in self.bus.get_alive_peers()],
             "metrics": self.metrics.get_summary()
         }
 
     async def run_forever(self):
-        """Run node sampai interrupt."""
         await self.start()
         try:
             while self._running:

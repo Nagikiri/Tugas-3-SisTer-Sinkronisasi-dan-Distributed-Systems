@@ -154,9 +154,8 @@ class MessageBus:
             logger.warning("Peer not found", target=target_id)
             return None
 
-        if not peer.is_alive:
-            logger.debug("Skipping dead peer", target=target_id)
-            return None
+        # IMPORTANT: Don't skip dead peers - always try to send!
+        # Peers get marked dead on first failure, but should retry on election broadcasts
 
         url = f"{peer.base_url}/api/message"
         start = time.time()

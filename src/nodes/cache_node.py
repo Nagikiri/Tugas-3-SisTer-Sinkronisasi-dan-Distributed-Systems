@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import structlog
+from aiohttp import web
 
 from src.nodes.base_node import BaseNode
 from src.communication.message_passing import Message, MessageType
@@ -15,15 +16,14 @@ logger = structlog.get_logger(__name__)
 
 
 class MESIState(str, Enum):
-    MODIFIED = "M"   # Dirty, exclusive
-    EXCLUSIVE = "E"  # Clean, exclusive
-    SHARED = "S"     # Clean, shared
-    INVALID = "I"    # Not valid
+    MODIFIED = "M"
+    EXCLUSIVE = "E"
+    SHARED = "S"
+    INVALID = "I"
 
 
 @dataclass
 class CacheLine:
-    """Satu entry dalam cache."""
     key: str
     value: Any
     state: MESIState
@@ -38,10 +38,6 @@ class CacheLine:
 
 
 class LRUCache:
-    """
-    LRU Cache menggunakan OrderedDict.
-    O(1) get dan put.
-    """
 
     def __init__(self, capacity: int):
         self.capacity = capacity
@@ -50,28 +46,22 @@ class LRUCache:
     def get(self, key: str) -> Optional[CacheLine]:
         if key not in self._cache:
             return None
-        # Move ke end (most recently used)
         self._cache.move_to_end(key)
         line = self._cache[key]
         line.touch()
         return line
 
     def put(self, key: str, line: CacheLine) -> Optional[str]:
-        """
-        Insert cache line. Returns evicted key jika cache penuh.
-        """
         evicted = None
         if key in self._cache:
             self._cache.move_to_end(key)
         else:
             if len(self._cache) >= self.capacity:
-                # Evict LRU item (first item)
                 evicted, _ = self._cache.popitem(last=False)
             self._cache[key] = line
         return evicted
 
     def invalidate(self, key: str) -> bool:
-        """Remove key dari cache."""
         if key in self._cache:
             del self._cache[key]
             return True
@@ -97,8 +87,8 @@ class LFUCache:
         self.capacity = capacity
         self._cache: Dict[str, CacheLine] = {}
         self._min_freq = 0
-        self._freq_map: Dict[int, OrderedDict] = {}  # freq → {key: None}
-        self._key_freq: Dict[str, int] = {}  # key → freq
+        self._freq_map: Dict[int, OrderedDict] = {}
+        self._key_freq: Dict[str, int] = {}
 
     def get(self, key: str) -> Optional[CacheLine]:
         if key not in self._cache:
@@ -111,7 +101,6 @@ class LFUCache:
     def put(self, key: str, line: CacheLine) -> Optional[str]:
         if self.capacity <= 0:
             return None
-
         evicted = None
         if key in self._cache:
             self._cache[key] = line
@@ -174,12 +163,12 @@ class LFUCache:
 
 
 class MESICoherenceProtocol:
-    
+
     def __init__(self, node_id: str, cache: Any):
         self.node_id = node_id
-        self.cache = cache  # LRUCache atau LFUCache
-        self._sharers: Dict[str, Set[str]] = {}  # key → {node_ids yang meng-share}
-        self._owner: Dict[str, Optional[str]] = {}  # key → node yang punya modified state
+        self.cache = cache
+        self._sharers: Dict[str, Set[str]] = {}
+        self._owner: Dict[str, Optional[str]] = {}
 
     def get_state(self, key: str) -> MESIState:
         line = self.cache.get(key)
@@ -188,32 +177,27 @@ class MESICoherenceProtocol:
         return line.state
 
     def on_processor_read(self, key: str, has_other_sharers: bool) -> MESIState:
-        """Determine new state saat processor melakukan read."""
         current = self.get_state(key)
         if current == MESIState.INVALID:
             if has_other_sharers:
                 return MESIState.SHARED
             else:
                 return MESIState.EXCLUSIVE
-        return current  # Hit: state tidak berubah
+        return current
 
     def on_processor_write(self, key: str) -> MESIState:
-        """Determine new state saat processor melakukan write."""
-        # Semua state → Modified setelah write
         return MESIState.MODIFIED
 
     def on_bus_invalidation(self, key: str) -> bool:
         line = self.cache.get(key)
         if line is None:
             return False
-
         need_writeback = (line.state == MESIState.MODIFIED)
         self.cache.update_state(key, MESIState.INVALID)
         self.cache.invalidate(key)
         return need_writeback
 
     def on_bus_shared(self, key: str):
-        """Node lain ingin share key ini."""
         line = self.cache.get(key)
         if line:
             if line.state in (MESIState.EXCLUSIVE, MESIState.MODIFIED):
@@ -239,27 +223,22 @@ class MESICoherenceProtocol:
 
 
 class DistributedCache(BaseNode):
-    
+
     def __init__(self, app_config: Optional[AppConfig] = None):
         super().__init__(app_config)
         self.cfg = app_config or config
 
-        self.protocol_name = self.cfg.cache.protocol  # "MESI"
-        self.replacement_policy = self.cfg.cache.replacement  # "LRU" atau "LFU"
+        self.protocol_name = self.cfg.cache.protocol
+        self.replacement_policy = self.cfg.cache.replacement
 
-        # Initialize cache berdasarkan replacement policy
         if self.replacement_policy == "LFU":
             self._cache = LFUCache(self.cfg.cache.size)
         else:
             self._cache = LRUCache(self.cfg.cache.size)
 
         self._coherence = MESICoherenceProtocol(self.node_id, self._cache)
-
-        # TTL tracking
-        self._ttl_map: Dict[str, float] = {}  # key → expire_time
-
-        # Directory: node → keys yang di-cache
-        self._cache_directory: Dict[str, Set[str]] = {}  # node_id → {keys}
+        self._ttl_map: Dict[str, float] = {}
+        self._cache_directory: Dict[str, Set[str]] = {}
 
         # Register message handlers
         self.bus.register_handler(MessageType.CACHE_INVALIDATE, self._handle_invalidate)
@@ -267,6 +246,11 @@ class DistributedCache(BaseNode):
         self.bus.register_handler(MessageType.CACHE_FETCH, self._handle_fetch)
         self.bus.register_handler(MessageType.CACHE_UPGRADE, self._handle_upgrade)
         self.bus.register_handler(MessageType.CACHE_DOWNGRADE, self._handle_downgrade)
+
+        # ── REST endpoints untuk demo ──────────────────────────────────────
+        self._app.router.add_post("/api/cache/put", self._http_cache_put)
+        self._app.router.add_get("/api/cache/get", self._http_cache_get)
+        self._app.router.add_delete("/api/cache/delete", self._http_cache_delete)
 
     async def on_start(self):
         asyncio.create_task(self._ttl_expiry_loop())
@@ -278,55 +262,98 @@ class DistributedCache(BaseNode):
             replacement=self.replacement_policy
         )
 
+    # ── REST HTTP Handlers ────────────────────────────────────────────────────
+
+    async def _http_cache_put(self, request: web.Request) -> web.Response:
+        """POST /api/cache/put — tulis data ke cache (MESI write + broadcast invalidation)."""
+        try:
+            data = await request.json()
+            key = data.get("key")
+            value = data.get("value")
+            ttl = data.get("ttl")
+            if not key:
+                return web.json_response({"status": "error", "detail": "key required"}, status=400)
+            await self.put(key, value, ttl)
+            return web.json_response({
+                "status": "ok",
+                "key": key,
+                "state": "M",
+                "node": self.node_id,
+                "message": "Invalidation broadcast ke semua node"
+            })
+        except Exception as e:
+            return web.json_response({"status": "error", "detail": str(e)}, status=500)
+
+    async def _http_cache_get(self, request: web.Request) -> web.Response:
+        """GET /api/cache/get?key=xxx — baca data dari cache."""
+        try:
+            key = request.rel_url.query.get("key")
+            if not key:
+                return web.json_response({"status": "error", "detail": "key required"}, status=400)
+            value = await self.get(key)
+            if value is not None:
+                line = self._cache.get(key)
+                state = line.state.value if line else "S"
+                return web.json_response({
+                    "status": "ok",
+                    "key": key,
+                    "value": value,
+                    "found": True,
+                    "state": state,
+                    "node": self.node_id
+                })
+            return web.json_response({
+                "status": "ok",
+                "key": key,
+                "found": False,
+                "node": self.node_id
+            })
+        except Exception as e:
+            return web.json_response({"status": "error", "detail": str(e)}, status=500)
+
+    async def _http_cache_delete(self, request: web.Request) -> web.Response:
+        """DELETE /api/cache/delete — hapus key dari semua cache."""
+        try:
+            data = await request.json()
+            key = data.get("key")
+            if not key:
+                return web.json_response({"status": "error", "detail": "key required"}, status=400)
+            await self.delete(key)
+            return web.json_response({"status": "ok", "key": key, "node": self.node_id})
+        except Exception as e:
+            return web.json_response({"status": "error", "detail": str(e)}, status=500)
+
     # ── Public Cache API ──────────────────────────────────────────────────────
 
     async def get(self, key: str) -> Optional[Any]:
         line = self._cache.get(key)
 
         if line and line.state != MESIState.INVALID:
-            # Check TTL
             if self._is_expired(key):
                 await self._expire_key(key)
                 self.metrics.record_cache_miss(self.protocol_name)
                 return None
-
             self.metrics.record_cache_hit(self.protocol_name)
             logger.debug("Cache HIT", key=key, state=line.state, node=self.node_id)
             return line.value
         else:
             self.metrics.record_cache_miss(self.protocol_name)
             logger.debug("Cache MISS", key=key, node=self.node_id)
-
-            # Coba fetch dari node lain
             value = await self._fetch_from_peers(key)
             if value is not None:
-                # Cache secara lokal sebagai SHARED
                 await self._store_local(key, value, MESIState.SHARED)
                 return value
-
             return None
 
-    async def put(
-        self,
-        key: str,
-        value: Any,
-        ttl: Optional[int] = None
-    ) -> bool:
-        # Invalidate all other caches (MESI write protocol)
+    async def put(self, key: str, value: Any, ttl: Optional[int] = None) -> bool:
         await self._broadcast_invalidation(key)
-
-        # Store locally sebagai Modified
         ttl_val = ttl or self.cfg.cache.ttl
         await self._store_local(key, value, MESIState.MODIFIED, ttl_val)
-
-        # Broadcast update ke semua nodes
         await self._broadcast_update(key, value)
-
         logger.debug("Cache PUT", key=key, state="M", node=self.node_id)
         return True
 
     async def invalidate(self, key: str) -> bool:
-        """Invalidate cache entry di semua nodes."""
         await self._broadcast_invalidation(key)
         self._cache.invalidate(key)
         self._ttl_map.pop(key, None)
@@ -334,11 +361,9 @@ class DistributedCache(BaseNode):
         return True
 
     async def delete(self, key: str) -> bool:
-        """Delete key dari semua caches."""
         return await self.invalidate(key)
 
     async def get_stats(self) -> dict:
-        """Return cache statistics."""
         ops = self.metrics._operation_counts
         hits = ops.get("cache_hit", 0)
         misses = ops.get("cache_miss", 0)
@@ -353,56 +378,36 @@ class DistributedCache(BaseNode):
             "hits": hits,
             "misses": misses,
             "invalidations": ops.get("cache_invalidation", 0),
-            "cached_keys": self._cache.keys()[:20]  # First 20 keys
+            "cached_keys": self._cache.keys()[:20]
         }
 
     # ── Internal Methods ──────────────────────────────────────────────────────
 
-    async def _store_local(
-        self,
-        key: str,
-        value: Any,
-        state: MESIState,
-        ttl: Optional[int] = None
-    ):
-        """Store cache line secara lokal."""
-        line = CacheLine(
-            key=key,
-            value=value,
-            state=state,
-            version=int(time.time() * 1000)
-        )
+    async def _store_local(self, key: str, value: Any, state: MESIState, ttl: Optional[int] = None):
+        line = CacheLine(key=key, value=value, state=state, version=int(time.time() * 1000))
         evicted = self._cache.put(key, line)
-
         if ttl:
             self._ttl_map[key] = time.time() + ttl
-
         if evicted:
             self._ttl_map.pop(evicted, None)
             logger.debug("Cache eviction", evicted_key=evicted, policy=self.replacement_policy)
-
         self.metrics.set_cache_size(self._cache.size())
 
     async def _fetch_from_peers(self, key: str) -> Optional[Any]:
-        """Fetch value dari peer nodes."""
         msg = Message(
             type=MessageType.CACHE_FETCH,
             sender_id=self.node_id,
             payload={"key": key, "requester": self.node_id}
         )
-
         responses = await self.bus.broadcast(msg)
         for peer_id, resp in responses.items():
             if resp and resp.get("found"):
                 value = resp.get("value")
-                # Notify peer bahwa kita juga akan share
                 self._coherence.add_sharer(key, self.node_id)
                 return value
-
         return None
 
     async def _broadcast_invalidation(self, key: str):
-        """Broadcast invalidation ke semua nodes (MESI M-state write)."""
         msg = Message(
             type=MessageType.CACHE_INVALIDATE,
             sender_id=self.node_id,
@@ -411,7 +416,6 @@ class DistributedCache(BaseNode):
         await self.bus.broadcast(msg, exclude=[self.node_id])
 
     async def _broadcast_update(self, key: str, value: Any):
-        """Broadcast update setelah write."""
         msg = Message(
             type=MessageType.CACHE_UPDATE,
             sender_id=self.node_id,
@@ -425,14 +429,12 @@ class DistributedCache(BaseNode):
         await self.bus.broadcast(msg, exclude=[self.node_id])
 
     def _is_expired(self, key: str) -> bool:
-        """Check apakah TTL key sudah expired."""
         expire_time = self._ttl_map.get(key)
         if expire_time is None:
             return False
         return time.time() > expire_time
 
     async def _expire_key(self, key: str):
-        """Expire key dari cache."""
         self._cache.invalidate(key)
         self._ttl_map.pop(key, None)
         logger.debug("Cache entry expired", key=key)
@@ -440,16 +442,11 @@ class DistributedCache(BaseNode):
     # ── TTL Loop ──────────────────────────────────────────────────────────────
 
     async def _ttl_expiry_loop(self):
-        """Periodik check dan expire TTL entries."""
         while self._running:
             now = time.time()
-            expired_keys = [
-                key for key, exp in list(self._ttl_map.items())
-                if now > exp
-            ]
+            expired_keys = [key for key, exp in list(self._ttl_map.items()) if now > exp]
             for key in expired_keys:
                 await self._expire_key(key)
-
             await asyncio.sleep(10.0)
 
     async def _metrics_update_loop(self):
@@ -460,57 +457,39 @@ class DistributedCache(BaseNode):
     # ── Message Handlers ──────────────────────────────────────────────────────
 
     async def _handle_invalidate(self, msg: Message) -> dict:
-        """
-        Handle invalidation dari node lain.
-        MESI: S/E/M → I
-        """
         key = msg.payload.get("key")
         if key:
             need_writeback = self._coherence.on_bus_invalidation(key)
             self._ttl_map.pop(key, None)
             self.metrics.record_cache_invalidation()
-            logger.debug(
-                "Cache INVALIDATED",
-                key=key,
-                from_=msg.sender_id,
-                writeback=need_writeback
-            )
+            logger.debug("Cache INVALIDATED", key=key, from_=msg.sender_id, writeback=need_writeback)
             return {"status": "ok", "need_writeback": need_writeback}
         return {"status": "error"}
 
     async def _handle_update(self, msg: Message) -> dict:
         key = msg.payload.get("key")
         value = msg.payload.get("value")
-        version = msg.payload.get("version", 0)
-
         if key and self._cache.contains(key):
-            # Update ke Shared state
             await self._store_local(key, value, MESIState.SHARED)
             logger.debug("Cache UPDATED", key=key, from_=msg.sender_id)
-
         return {"status": "ok"}
 
     async def _handle_fetch(self, msg: Message) -> dict:
         key = msg.payload.get("key")
         if not key:
             return {"found": False}
-
         line = self._cache.get(key)
         if line and line.state != MESIState.INVALID:
-            # Downgrade ke Shared jika exclusive
             if line.state in (MESIState.EXCLUSIVE, MESIState.MODIFIED):
                 self._coherence.on_bus_shared(key)
-
             requester = msg.payload.get("requester", msg.sender_id)
             self._coherence.add_sharer(key, requester)
-
             return {
                 "found": True,
                 "value": line.value,
                 "state": line.state.value,
                 "version": line.version
             }
-
         return {"found": False}
 
     async def _handle_upgrade(self, msg: Message) -> dict:
@@ -520,7 +499,6 @@ class DistributedCache(BaseNode):
         return {"status": "ok"}
 
     async def _handle_downgrade(self, msg: Message) -> dict:
-        """Handle downgrade: M/E → S."""
         key = msg.payload.get("key")
         if key:
             self._coherence.on_bus_shared(key)

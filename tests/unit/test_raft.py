@@ -15,6 +15,8 @@ from src.utils.metrics import MetricsCollector
 def mock_bus():
     bus = AsyncMock(spec=MessageBus)
     bus.get_alive_peers.return_value = []
+    # FIX: Configure broadcast untuk return dict, bukan coroutine!
+    bus.broadcast.return_value = {}  # ← Default empty responses
     return bus
 
 

@@ -63,16 +63,20 @@ async def main():
     node = create_node()
 
     loop = asyncio.get_running_loop()
-
-    # Graceful shutdown handler
     shutdown_event = asyncio.Event()
 
     def signal_handler():
         logger.info("Shutdown signal received")
         shutdown_event.set()
 
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, signal_handler)
+    # Windows tidak support add_signal_handler — pakai fallback
+    if sys.platform == "win32":
+        # Di Windows, Ctrl+C otomatis raise KeyboardInterrupt
+        # Tidak perlu register manual, cukup handle lewat try/except di bawah
+        pass
+    else:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, signal_handler)
 
     logger.info("Starting node", type=config.node.node_type)
     await node.start()
@@ -92,7 +96,14 @@ async def main():
     )
     console.print("  Press Ctrl+C to stop\n")
 
-    await shutdown_event.wait()
+    if sys.platform == "win32":
+        # Windows: tunggu sampai Ctrl+C ditekan
+        try:
+            await asyncio.Event().wait()  # tunggu selamanya
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            pass
+    else:
+        await shutdown_event.wait()
 
     console.print("\n[yellow]Shutting down...[/yellow]")
     await node.stop()
@@ -100,4 +111,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Node stopped.[/yellow]")
